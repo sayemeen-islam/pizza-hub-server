@@ -155,6 +155,19 @@ async function activeItemCount(db, vendorId, extraStatuses = []) {
 // ---------- Health ----------
 app.get("/", (req, res) => res.json({ success: true, message: "PizzaHub API running" }));
 
+// ---------- Users ----------
+app.get("/api/users/me", verifyToken, (req, res) => res.json({ success: true, data: req.user }));
+app.patch("/api/users/me", verifyToken, async (req, res) => {
+  const allowed = {};
+  if (typeof req.body.name === "string" && req.body.name.trim()) allowed.name = req.body.name.trim();
+  if (typeof req.body.image === "string") allowed.image = req.body.image;
+  if (req.user.role === "vendor" && typeof req.body.businessName === "string") allowed.businessName = req.body.businessName.trim();
+  if (!Object.keys(allowed).length) return bad(res, 400, "Nothing to update");
+  const db = await getDb();
+  await db.collection("user").updateOne({ _id: oid(req.dbUserId) }, { $set: allowed });
+  res.json({ success: true, data: normalizeUser(await findUserById(db, req.dbUserId)) });
+});
+
 app.use((req, res) => bad(res, 404, "Route not found"));
 app.use((err, req, res, next) => { console.error(err); bad(res, 500, "Server error"); });
 
