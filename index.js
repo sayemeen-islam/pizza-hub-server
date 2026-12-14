@@ -223,6 +223,74 @@ app.get("/api/menu-items/:id", async (req, res) => {
   } catch (e) { console.error(e); bad(res, 500, "Failed to load menu item"); }
 });
 
+// ---------- Menu items: vendor ----------
+function validateItemBody(b, partial = false) {
+  if (!partial || b.itemName !== undefined) if (!b.itemName?.trim()) return "Item name is required";
+  if (!partial || b.category !== undefined) if (!CATEGORIES.includes(b.category)) return "Valid category is required";
+  if (!partial || b.description !== undefined) if (!b.description?.trim()) return "Description is required";
+  if (!partial || b.price !== undefined) if (!(Number(b.price) > 0)) return "Valid price is required";
+  if (!partial || b.location !== undefined) if (!b.location?.trim()) return "Location is required";
+  if (!partial || b.images !== undefined) if (!Array.isArray(b.images) || !b.images.length) return "At least one image is required";
+  return null;
+}
+app.post("/api/menu-items", verifyToken, verifyVendor, async (req, res) => {
+  try {
+    const err = validateItemBody(req.body);
+    if (err) return bad(res, 400, err);
+    const db = await getDb();
+    if (!isPremium(req.user)) {
+      const count = await activeItemCount(db, req.dbUserId, ["pending"]);
+      if (count >= 3) return bad(res, 403, "Free plan limit reached (3 active items). Upgrade to Premium for unlimited items.");
+    }
+    const doc = {
+      vendorId: req.dbUserId,
+      itemName: req.body.itemName.trim(),
+      category: req.body.category,
+      description: req.body.description.trim(),
+      price: Number(req.body.price),
+      location: req.body.location.trim(),
+      images: req.body.images,
+      businessName: req.user.businessName || req.user.name,
+      status: "pending",
+      isActive: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const { insertedId } = await db.collection("menuItems").insertOne(doc);
+    const [one] = await enrichItems(db, [{ ...doc, _id: insertedId }]);
+    res.status(201).json({ success: true, data: one });
+  } catch (e) { console.error(e); bad(res, 500, "Failed to create menu item"); }
+});
+
+async function ownItem(req, res) {
+  const db = await getDb();
+  const item = await db.collection("menuItems").findOne({ _id: oid(req.params.id) || req.params.id });
+  if (!item) { bad(res, 404, "Menu item not found"); return null; }
+  if (String(item.vendorId) !== req.dbUserId && req.user.role !== "admin") { bad(res, 403, "Forbidden: not your item"); return null; }
+  return { db, item };
+}
+app.patch("/api/menu-items/:id", verifyToken, verifyVendor, async (req, res) => {
+  const ctx = await ownItem(req, res); if (!ctx) return;
+  const { db, item } = ctx;
+  const err = validateItemBody(req.body, true);
+  if (err) return bad(res, 400, err);
+  const set = { updatedAt: new Date() };
+  for (const k of ["itemName", "category", "description", "location"]) if (req.body[k] !== undefined) set[k] = typeof req.body[k] === "string" ? req.body[k].trim() : req.body[k];
+  if (req.body.price !== undefined) set.price = Number(req.body.price);
+  if (req.body.images !== undefined) set.images = req.body.images;
+  if (typeof req.body.isActive === "boolean") set.isActive = req.body.isActive;
+  const substantive = ["itemName", "category", "description", "price", "location", "images"].some((k) => req.body[k] !== undefined);
+  if (substantive && item.status === "approved") set.status = "pending";
+  await db.collection("menuItems").updateOne({ _id: item._id }, { $set: set });
+  const [one] = await enrichItems(db, [await db.collection("menuItems").findOne({ _id: item._id })]);
+  res.json({ success: true, data: one });
+});
+app.delete("/api/menu-items/:id", verifyToken, verifyVendor, async (req, res) => {
+  const ctx = await ownItem(req, res); if (!ctx) return;
+  await ctx.db.collection("menuItems").deleteOne({ _id: ctx.item._id });
+  res.json({ success: true, message: "Menu item deleted" });
+});
+
 app.use((req, res) => bad(res, 404, "Route not found"));
 app.use((err, req, res, next) => { console.error(err); bad(res, 500, "Server error"); });
 
