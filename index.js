@@ -3,6 +3,7 @@ import cors from "cors";
 import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import Stripe from "stripe";
 
 const app = express();
 const port = process.env.PORT || 8000;
@@ -10,6 +11,7 @@ const CLIENT_URL = ((process.env.CLIENT_URL || "http://localhost:3000").startsWi
   ? process.env.CLIENT_URL
   : `http://${process.env.CLIENT_URL}`
 ).replace(/\/$/, "");
+const STRIPE_PRICE_ID = process.env.STRIPE_PRICE_ID || "price_1UmZ8gCbPBQdlhLAu3Hndnhc";
 const CATEGORIES = [
   "Classic Pizzas",
   "Vegetarian Pizzas",
@@ -22,6 +24,7 @@ const CATEGORIES = [
 app.use(cors({ origin: CLIENT_URL, credentials: true }));
 app.use(express.json());
 
+const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
 
 // ---------- MongoDB: cached singleton client ----------
 const client = new MongoClient(process.env.MONGODB_URI);
@@ -402,6 +405,67 @@ app.patch("/api/orders/vendor/:id", verifyToken, verifyVendor, async (req, res) 
   const [one] = await enrichOrders(db, [await db.collection("orders").findOne({ _id: order._id })]);
   res.json({ success: true, data: one });
 });
+
+// ---------- Stripe (Premium only; no webhook per mentor guidance) ----------
+app.post("/api/stripe/create-checkout-session", verifyToken, verifyVendor, async (req, res) => {
+  try {
+    if (!stripe) return bad(res, 500, "Stripe is not configured");
+    if (isPremium(req.user)) return bad(res, 400, "Premium is already active");
+    const price = await stripe.prices.retrieve(STRIPE_PRICE_ID);
+    const session = await stripe.checkout.sessions.create({
+      mode: price.type === "recurring" ? "subscription" : "payment",
+      line_items: [{ price: STRIPE_PRICE_ID, quantity: 1 }],
+      success_url: `${CLIENT_URL}/dashboard/vendor/subscription?session_id={CHECKOUT_SESSION_ID}&status=success`,
+      cancel_url: `${CLIENT_URL}/dashboard/vendor/subscription?status=cancelled`,
+      metadata: { vendorId: req.dbUserId, vendorEmail: req.user.email, plan: "premium" },
+      client_reference_id: req.dbUserId,
+    });
+    res.json({ success: true, url: session.url, sessionId: session.id });
+  } catch (e) { console.error("stripe session:", e.message); bad(res, 500, "Failed to create checkout session"); }
+});
+app.post("/api/stripe/verify-success", verifyToken, verifyVendor, async (req, res) => {
+  try {
+    if (!stripe) return bad(res, 500, "Stripe is not configured");
+    const { sessionId } = req.body;
+    if (!sessionId) return bad(res, 400, "sessionId is required");
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    if (session.metadata?.vendorId !== req.dbUserId)
+      return bad(res, 403, "Forbidden: session does not belong to you");
+    const paid = session.payment_status === "paid" || session.status === "complete";
+    if (!paid) return bad(res, 402, "Payment not completed");
+    const db = await getDb();
+    let expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    if (session.subscription) {
+      try {
+        const sub = await stripe.subscriptions.retrieve(session.subscription);
+        const item = sub.items?.data?.[0];
+        const end = item?.current_period_end || sub.current_period_end;
+        if (end) expiresAt = new Date(end * 1000);
+      } catch {}
+    }
+    const tx = {
+      vendorId: req.dbUserId, plan: "premium",
+      amount: (session.amount_total ?? 0) / 100,
+      currency: (session.currency || "usd").toUpperCase(),
+      stripeSessionId: session.id,
+      stripeSubscriptionId: session.subscription || null,
+      stripePaymentIntentId: session.payment_intent || null,
+      status: "succeeded", createdAt: new Date(),
+    };
+    await db.collection("transactions").updateOne(
+      { stripeSessionId: session.id },
+      { $setOnInsert: tx },
+      { upsert: true }
+    );
+    await db.collection("user").updateOne(
+      { _id: oid(req.dbUserId) },
+      { $set: { subscriptionPlan: "premium", subscriptionExpiresAt: expiresAt } }
+    );
+    res.json({ success: true, data: normalizeUser(await findUserById(db, req.dbUserId)), transaction: tx });
+  } catch (e) { console.error("stripe verify:", e.message); bad(res, 500, "Failed to verify payment"); }
+});
+app.get("/api/stripe/subscription", verifyToken, verifyVendor, (req, res) =>
+  res.json({ success: true, data: { plan: req.user.subscriptionPlan, isPremium: isPremium(req.user), expiresAt: req.user.subscriptionExpiresAt } }));
 
 app.use((req, res) => bad(res, 404, "Route not found"));
 app.use((err, req, res, next) => { console.error(err); bad(res, 500, "Server error"); });
