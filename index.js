@@ -168,6 +168,61 @@ app.patch("/api/users/me", verifyToken, async (req, res) => {
   res.json({ success: true, data: normalizeUser(await findUserById(db, req.dbUserId)) });
 });
 
+// ---------- Menu items: public ----------
+app.get("/api/menu-items", async (req, res) => {
+  try {
+    const db = await getDb();
+    const { search = "", category = "", location = "", sortBy = "newest", order, page = 1, limit = 12, featured } = req.query;
+    const q = { status: "approved", isActive: { $ne: false } };
+    if (search) q.itemName = { $regex: escRe(search), $options: "i" };
+    if (category) q.category = category;
+    if (location) q.location = { $regex: escRe(location), $options: "i" };
+    if (req.query.minPrice !== undefined || req.query.maxPrice !== undefined) {
+      q.price = {};
+      if (req.query.minPrice) q.price.$gte = Number(req.query.minPrice);
+      if (req.query.maxPrice) q.price.$lte = Number(req.query.maxPrice);
+    }
+    let sort = { createdAt: -1 };
+    if (sortBy === "price") sort = { price: order === "desc" ? -1 : 1 };
+    else if (sortBy === "name") sort = { itemName: 1 };
+    if (featured) sort = { vendorSubscriptionPlan: -1, ...sort };
+    const p = Math.max(1, Number(page) || 1), l = Math.min(48, Math.max(1, Number(limit) || 12));
+    const total = await db.collection("menuItems").countDocuments(q);
+    let items = await db.collection("menuItems").find(q).sort(sort).skip((p - 1) * l).limit(l).toArray();
+    items = await enrichItems(db, items);
+    if (featured) items.sort((a, b) => (b.vendorSubscriptionPlan === "premium") - (a.vendorSubscriptionPlan === "premium"));
+    res.json({ success: true, data: items, pagination: { page: p, limit: l, total, totalPages: Math.ceil(total / l) } });
+  } catch (e) { console.error(e); bad(res, 500, "Failed to load menu items"); }
+});
+
+app.get("/api/menu-items/my", verifyToken, verifyVendor, async (req, res) => {
+  const db = await getDb();
+  const items = await db.collection("menuItems").find({ vendorId: req.dbUserId }).sort({ createdAt: -1 }).toArray();
+  res.json({ success: true, data: await enrichItems(db, items) });
+});
+
+app.get("/api/menu-items/:id", async (req, res) => {
+  try {
+    const db = await getDb();
+    const item = await db.collection("menuItems").findOne({ _id: oid(req.params.id) || req.params.id });
+    if (!item) return bad(res, 404, "Menu item not found");
+    if (!isPublicItem(item)) {
+      // non-public: only owner/admin, and they must present a valid token
+      const token = (req.headers.authorization || "").replace("Bearer ", "");
+      if (!token) return bad(res, 404, "Menu item not found");
+      try {
+        const { payload } = await jwtVerify(token, JWKS, { issuer: CLIENT_URL, audience: CLIENT_URL });
+        if (String(payload.sub) !== String(item.vendorId)) {
+          const u = await findUserById(db, payload.sub);
+          if (u?.role !== "admin") return bad(res, 404, "Menu item not found");
+        }
+      } catch { return bad(res, 404, "Menu item not found"); }
+    }
+    const [one] = await enrichItems(db, [item]);
+    res.json({ success: true, data: one });
+  } catch (e) { console.error(e); bad(res, 500, "Failed to load menu item"); }
+});
+
 app.use((req, res) => bad(res, 404, "Route not found"));
 app.use((err, req, res, next) => { console.error(err); bad(res, 500, "Server error"); });
 
