@@ -361,6 +361,48 @@ app.get("/api/orders/customer/my", verifyToken, verifyCustomer, async (req, res)
   const orders = await db.collection("orders").find({ customerId: req.dbUserId }).sort({ createdAt: -1 }).toArray();
   res.json({ success: true, data: await enrichOrders(db, orders) });
 });
+app.get("/api/orders/vendor/my", verifyToken, verifyVendor, async (req, res) => {
+  const db = await getDb();
+  const orders = await db.collection("orders").find({ vendorId: req.dbUserId }).sort({ createdAt: -1 }).toArray();
+  res.json({ success: true, data: await enrichOrders(db, orders) });
+});
+app.get("/api/admin/orders", verifyToken, verifyAdmin, async (req, res) => {
+  const db = await getDb();
+  const orders = await db.collection("orders").find({}).sort({ createdAt: -1 }).limit(200).toArray();
+  res.json({ success: true, data: await enrichOrders(db, orders) });
+});
+app.get("/api/orders/:id", verifyToken, async (req, res) => {
+  const db = await getDb();
+  const order = await db.collection("orders").findOne({ _id: oid(req.params.id) || req.params.id });
+  if (!order) return bad(res, 404, "Order not found");
+  const involved = [String(order.customerId), String(order.vendorId)].includes(req.dbUserId) || req.user.role === "admin";
+  if (!involved) return bad(res, 403, "Forbidden");
+  const [one] = await enrichOrders(db, [order]);
+  res.json({ success: true, data: one });
+});
+app.patch("/api/orders/customer/:id/cancel", verifyToken, verifyCustomer, async (req, res) => {
+  const db = await getDb();
+  const order = await db.collection("orders").findOne({ _id: oid(req.params.id) || req.params.id });
+  if (!order) return bad(res, 404, "Order not found");
+  if (String(order.customerId) !== req.dbUserId) return bad(res, 403, "Forbidden");
+  if (order.status !== "pending") return bad(res, 400, "Only pending orders can be cancelled");
+  await db.collection("orders").updateOne({ _id: order._id }, { $set: { status: "cancelled", updatedAt: new Date() } });
+  const [one] = await enrichOrders(db, [await db.collection("orders").findOne({ _id: order._id })]);
+  res.json({ success: true, data: one });
+});
+app.patch("/api/orders/vendor/:id", verifyToken, verifyVendor, async (req, res) => {
+  const { status } = req.body;
+  if (!["accepted", "rejected"].includes(status)) return bad(res, 400, "Invalid status");
+  const db = await getDb();
+  const order = await db.collection("orders").findOne({ _id: oid(req.params.id) || req.params.id });
+  if (!order) return bad(res, 404, "Order not found");
+  if (String(order.vendorId) !== req.dbUserId) return bad(res, 403, "Forbidden");
+  if (order.status !== "pending") return bad(res, 400, "Only pending orders can be accepted or rejected");
+  await db.collection("orders").updateOne({ _id: order._id }, { $set: { status, updatedAt: new Date() } });
+  const [one] = await enrichOrders(db, [await db.collection("orders").findOne({ _id: order._id })]);
+  res.json({ success: true, data: one });
+});
+
 app.use((req, res) => bad(res, 404, "Route not found"));
 app.use((err, req, res, next) => { console.error(err); bad(res, 500, "Server error"); });
 
