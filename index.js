@@ -467,6 +467,53 @@ app.post("/api/stripe/verify-success", verifyToken, verifyVendor, async (req, re
 app.get("/api/stripe/subscription", verifyToken, verifyVendor, (req, res) =>
   res.json({ success: true, data: { plan: req.user.subscriptionPlan, isPremium: isPremium(req.user), expiresAt: req.user.subscriptionExpiresAt } }));
 
+// ---------- Stats ----------
+app.get("/api/stats/customer", verifyToken, verifyCustomer, async (req, res) => {
+  const db = await getDb();
+  const orders = await db.collection("orders").find({ customerId: req.dbUserId }).toArray();
+  const count = (s) => orders.filter((o) => o.status === s).length;
+  res.json({ success: true, data: { totalOrders: orders.length, pending: count("pending"), accepted: count("accepted"), rejected: count("rejected"), cancelled: count("cancelled") } });
+});
+app.get("/api/stats/vendor", verifyToken, verifyVendor, async (req, res) => {
+  const db = await getDb();
+  const items = await db.collection("menuItems").find({ vendorId: req.dbUserId }).toArray();
+  const orders = await db.collection("orders").find({ vendorId: req.dbUserId }).toArray();
+  res.json({
+    success: true,
+    data: {
+      totalItems: items.length,
+      activeItems: items.filter(isPublicItem).length,
+      pendingItems: items.filter((i) => i.status === "pending").length,
+      pendingOrders: orders.filter((o) => o.status === "pending").length,
+      acceptedOrders: orders.filter((o) => o.status === "accepted").length,
+      plan: req.user.subscriptionPlan,
+    },
+  });
+});
+app.get("/api/stats/admin", verifyToken, verifyAdmin, async (req, res) => {
+  const db = await getDb();
+  const users = await db.collection("user").find({}).toArray();
+  const items = await db.collection("menuItems").find({}).toArray();
+  const byCat = {};
+  items.forEach((i) => { byCat[i.category] = (byCat[i.category] || 0) + 1; });
+  res.json({
+    success: true,
+    data: {
+      totalUsers: users.length,
+      totalVendors: users.filter((u) => u.role === "vendor").length,
+      totalCustomers: users.filter((u) => u.role === "customer").length,
+      totalAdmins: users.filter((u) => u.role === "admin").length,
+      totalItems: items.length,
+      pendingItems: items.filter((i) => i.status === "pending").length,
+      approvedItems: items.filter((i) => i.status === "approved").length,
+      totalOrders: await db.collection("orders").countDocuments(),
+      totalTransactions: await db.collection("transactions").countDocuments(),
+      totalRevenue: (await db.collection("transactions").find({ status: "succeeded" }).toArray()).reduce((s, t) => s + (t.amount || 0), 0),
+      itemsByCategory: byCat,
+    },
+  });
+});
+
 app.use((req, res) => bad(res, 404, "Route not found"));
 app.use((err, req, res, next) => { console.error(err); bad(res, 500, "Server error"); });
 
