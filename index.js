@@ -514,6 +514,26 @@ app.get("/api/stats/admin", verifyToken, verifyAdmin, async (req, res) => {
   });
 });
 
+// ---------- Admin users & transactions ----------
+app.get("/api/admin/users", verifyToken, verifyAdmin, async (req, res) => {
+  const db = await getDb();
+  const { search = "", role = "" } = req.query;
+  const q = {};
+  if (role) q.role = role;
+  if (search) q.$or = [{ name: { $regex: escRe(search), $options: "i" } }, { email: { $regex: escRe(search), $options: "i" } }];
+  const users = await db.collection("user").find(q).sort({ createdAt: -1 }).limit(200).toArray();
+  res.json({ success: true, data: users.map(normalizeUser) });
+});
+app.get("/api/admin/transactions", verifyToken, verifyAdmin, async (req, res) => {
+  const db = await getDb();
+  const txs = await db.collection("transactions").find({}).sort({ createdAt: -1 }).limit(200).toArray();
+  const enriched = await Promise.all(txs.map(async (t) => {
+    const v = await findUserById(db, t.vendorId);
+    return { ...t, _id: String(t._id), vendor: v ? normalizeUser(v) : null };
+  }));
+  res.json({ success: true, data: enriched });
+});
+
 app.use((req, res) => bad(res, 404, "Route not found"));
 app.use((err, req, res, next) => { console.error(err); bad(res, 500, "Server error"); });
 
