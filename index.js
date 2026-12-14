@@ -328,6 +328,39 @@ app.delete("/api/admin/menu-items/:id", verifyToken, verifyAdmin, async (req, re
   res.json({ success: true, message: "Menu item deleted" });
 });
 
+// ---------- Orders ----------
+app.post("/api/orders", verifyToken, verifyCustomer, async (req, res) => {
+  try {
+    const { itemId, deliveryDate, deliveryAddress, message = "" } = req.body;
+    if (!itemId || !deliveryDate || !deliveryAddress?.trim()) return bad(res, 400, "Item, delivery date and address are required");
+    const date = new Date(deliveryDate);
+    if (isNaN(date) || date < new Date(new Date().toDateString())) return bad(res, 400, "Delivery date cannot be in the past");
+    const db = await getDb();
+    const item = await db.collection("menuItems").findOne({ _id: oid(itemId) || itemId });
+    if (!item || !isPublicItem(item)) return bad(res, 404, "Menu item not found or unavailable");
+    if (String(item.vendorId) === req.dbUserId) return bad(res, 403, "You cannot order your own item");
+    const dup = await db.collection("orders").findOne({
+      customerId: req.dbUserId, itemId: String(item._id),
+      deliveryDate: date.toISOString().slice(0, 10), status: { $in: ["pending", "accepted"] },
+    });
+    if (dup) return bad(res, 409, "You already have an active order for this item on that date");
+    const doc = {
+      itemId: String(item._id), vendorId: String(item.vendorId), customerId: req.dbUserId,
+      itemName: item.itemName, itemImage: item.images?.[0] || "", price: item.price,
+      businessName: item.businessName || "", deliveryDate: date.toISOString().slice(0, 10),
+      deliveryAddress: deliveryAddress.trim(), message: String(message || ""), status: "pending",
+      createdAt: new Date(),
+    };
+    const { insertedId } = await db.collection("orders").insertOne(doc);
+    const [one] = await enrichOrders(db, [{ ...doc, _id: insertedId }]);
+    res.status(201).json({ success: true, data: one });
+  } catch (e) { console.error(e); bad(res, 500, "Failed to place order"); }
+});
+app.get("/api/orders/customer/my", verifyToken, verifyCustomer, async (req, res) => {
+  const db = await getDb();
+  const orders = await db.collection("orders").find({ customerId: req.dbUserId }).sort({ createdAt: -1 }).toArray();
+  res.json({ success: true, data: await enrichOrders(db, orders) });
+});
 app.use((req, res) => bad(res, 404, "Route not found"));
 app.use((err, req, res, next) => { console.error(err); bad(res, 500, "Server error"); });
 
