@@ -291,6 +291,43 @@ app.delete("/api/menu-items/:id", verifyToken, verifyVendor, async (req, res) =>
   res.json({ success: true, message: "Menu item deleted" });
 });
 
+// ---------- Menu items: admin ----------
+app.get("/api/admin/menu-items", verifyToken, verifyAdmin, async (req, res) => {
+  const db = await getDb();
+  const { search = "", category = "", status = "" } = req.query;
+  const q = {};
+  if (search) q.itemName = { $regex: escRe(search), $options: "i" };
+  if (category) q.category = category;
+  if (status) q.status = status;
+  const items = await db.collection("menuItems").find(q).sort({ createdAt: -1 }).limit(200).toArray();
+  res.json({ success: true, data: await enrichItems(db, items) });
+});
+app.patch("/api/admin/menu-items/:id", verifyToken, verifyAdmin, async (req, res) => {
+  const db = await getDb();
+  const { status } = req.body;
+  if (!["pending", "approved", "rejected", "inactive"].includes(status)) return bad(res, 400, "Invalid status");
+  const item = await db.collection("menuItems").findOne({ _id: oid(req.params.id) || req.params.id });
+  if (!item) return bad(res, 404, "Menu item not found");
+  if (status === "approved") {
+    const vendor = await findUserById(db, item.vendorId);
+    if (vendor && !isPremium(normalizeUser(vendor)) && item.isActive !== false) {
+      const count = await activeItemCount(db, item.vendorId);
+      if (count >= 3 && item.status !== "approved") return bad(res, 403, "Vendor is on the Free plan and already has 3 active items");
+    }
+  }
+  const set = { status, updatedAt: new Date() };
+  if (typeof req.body.isActive === "boolean") set.isActive = req.body.isActive;
+  await db.collection("menuItems").updateOne({ _id: item._id }, { $set: set });
+  const [one] = await enrichItems(db, [await db.collection("menuItems").findOne({ _id: item._id })]);
+  res.json({ success: true, data: one });
+});
+app.delete("/api/admin/menu-items/:id", verifyToken, verifyAdmin, async (req, res) => {
+  const db = await getDb();
+  const r = await db.collection("menuItems").deleteOne({ _id: oid(req.params.id) || req.params.id });
+  if (!r.deletedCount) return bad(res, 404, "Menu item not found");
+  res.json({ success: true, message: "Menu item deleted" });
+});
+
 app.use((req, res) => bad(res, 404, "Route not found"));
 app.use((err, req, res, next) => { console.error(err); bad(res, 500, "Server error"); });
 
