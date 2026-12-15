@@ -27,9 +27,21 @@ app.use(express.json());
 const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
 
 // ---------- MongoDB: cached singleton client ----------
-const client = new MongoClient(process.env.MONGODB_URI);
+// One client per process, connect() promise shared across concurrent
+// requests. A closed client (hasBeenClosed) is replaced — a closed
+// MongoClient can never reconnect — and a failed connect clears the cache
+// so the next request retries instead of reusing a rejected promise.
+// The shared client is never closed by application code.
+if (!process.env.MONGODB_URI) {
+  throw new Error("MONGODB_URI environment variable is not set");
+}
+let client = new MongoClient(process.env.MONGODB_URI);
 let dbPromise = null;
 async function getDb() {
+  if (client.s?.hasBeenClosed) {
+    client = new MongoClient(process.env.MONGODB_URI);
+    dbPromise = null;
+  }
   if (!dbPromise) {
     dbPromise = client.connect().then(async (c) => {
       const db = c.db("PizzaHub");
@@ -44,6 +56,9 @@ async function getDb() {
         db.collection("transactions").createIndex({ vendorId: 1, createdAt: -1 }),
       ]).catch((e) => console.error("index creation:", e.message));
       return db;
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;
