@@ -1,45 +1,70 @@
-# PizzaHub — Server (Express API)
+# PizzaHub — Server
 
-Single Express service for all PizzaHub business APIs. Next.js handles auth/session UI via Better Auth; this server verifies the Better Auth JWT (remote JWKS) and enforces roles/ownership.
+## 1. Project Name and Description
 
-## Run locally
+**PizzaHub Server** is the Express.js backend for the PizzaHub pizza ordering and delivery marketplace. It provides the REST APIs for users, menu items, orders, vendor subscriptions and payments, and admin operations. This repository contains only the server; the web interface is in the client repository.
+
+## 2. Important Features
+
+- User profile endpoints with role-based authorization (customer, vendor, admin)
+- Menu item APIs: public approved items with search, filtering, price sorting and pagination; vendor CRUD with ownership checks and the Free-plan active-item limit; admin approval workflow (pending/approved/rejected/inactive)
+- Order APIs: customer order creation/history/cancellation, vendor accept/reject, admin order overview
+- Vendor Premium subscription via Stripe Checkout, verified server-side before activation (customer pizza orders do not use Stripe)
+- Dashboard statistics for customer, vendor, and admin roles
+- Admin APIs for users, menu items, and transactions
+
+## 3. Technology Stack
+
+Main npm packages (from `package.json`):
+
+- `express` ^5.3.0
+- `mongodb` ^7.10.0
+- `cors`
+- `dotenv`
+- `jose` (JWT verification against Better Auth's JWKS endpoint)
+- `stripe`
+
+## 4. Installation Steps
 
 ```bash
+git clone https://github.com/sayemeen-islam/pizza-hub-server.git
+cd pizza-hub-server
 npm install
-node index.js    # http://localhost:8000
 ```
 
-## Environment variables (`.env`, server-side only)
+Create a `.env` file in this directory with the variables listed in section 8.
+
+## 5. How to Run Locally
+
+There is no `start`/`dev` script in `package.json`; run the entry point directly:
+
+```bash
+node index.js   # http://localhost:8000 (or $PORT if set)
+```
+
+## 6. Live Website Link
+
+https://pizza-hub-server-one.vercel.app
+
+## 7. Client and Server Repository Links
+
+- Client repository: https://github.com/sayemeen-islam/pizza-hub
+- Server repository: https://github.com/sayemeen-islam/pizza-hub-server
+
+## 8. Environment Variables
+
+Create `.env` in this repository with these variable **names** (values are configured per environment and are not documented here):
 
 ```
 MONGODB_URI=
-CLIENT_URL=http://localhost:3000
+CLIENT_URL=
 STRIPE_SECRET_KEY=
-STRIPE_PRICE_ID=price_1UmZ8gCbPBQdlhLAu3Hndnhc
+STRIPE_PRICE_ID=
+PORT=
 ```
 
-`CLIENT_URL` must include the scheme (it is the JWT issuer/audience and CORS origin). In production set it to the deployed client URL.
+Notes:
 
-## API summary
-
-All responses: `{ success, data?, message?, pagination? }`.
-
-| Area | Endpoints |
-|---|---|
-| Users | `GET/PATCH /api/users/me` (name/image/businessName only — role & subscription are never client-editable) |
-| Public menu | `GET /api/menu-items` (search/category/location/price range/sort/pagination, approved+available only), `GET /api/menu-items/:id` |
-| Vendor menu | `POST /api/menu-items`, `GET /api/menu-items/my`, `PATCH/DELETE /api/menu-items/:id` (ownership checked; substantive edits to approved items return to `pending`; Free plan capped at 3 active/pending items server-side) |
-| Admin menu | `GET /api/admin/menu-items`, `PATCH /api/admin/menu-items/:id` (approve/reject/inactive; approval respects Free limit), `DELETE /api/admin/menu-items/:id` |
-| Orders | `POST /api/orders` (customer; validates item approved+available, date, duplicates → 409), `GET /api/orders/customer/my`, `GET /api/orders/vendor/my`, `GET /api/admin/orders`, `GET /api/orders/:id`, `PATCH /api/orders/customer/:id/cancel` (pending only), `PATCH /api/orders/vendor/:id` (accept/reject, pending only) |
-| Stripe | `POST /api/stripe/create-checkout-session` (vendor-only), `POST /api/stripe/verify-success` (server re-verifies session with Stripe, idempotent transaction + premium activation), `GET /api/stripe/subscription` |
-| Stats/Admin | `GET /api/stats/customer|vendor|admin`, `GET /api/admin/users` (search/role), `GET /api/admin/transactions` |
-
-Auth: `verifyToken` (JWKS signature + issuer/audience + expiry → 401) then `verifyCustomer|verifyVendor|verifyAdmin` (→ 403). Blocked users are rejected. Expired premium is treated as free.
-
-Collections: `user` (Better Auth, singular name from its Mongo adapter), `menuItems`, `orders`, `transactions` (unique index on `stripeSessionId`). MongoDB client is a cached singleton; indexes are created on first connect.
-
-Stripe webhooks are intentionally **not** implemented (mentor guidance): activation happens only after server-side Checkout Session verification on the success redirect. Customer pizza orders never touch Stripe.
-
-Deploy: Vercel (`vercel.json` routes all traffic to `index.js`); set the env vars above for production.
-
-Demo accounts (1 admin, 3 vendors, 3 customers, common demo password) are seeded from the client repo — see "Demo Credentials" in `pizza-hub/README.md` and run `node --env-file=.env scripts/seed-demo.mjs` from `pizza-hub/`.
+- `CLIENT_URL` is the deployed client origin; include the scheme (for example `https://…` in production).
+- `STRIPE_SECRET_KEY` must remain server-side only.
+- `PORT` is optional and defaults to 8000.
